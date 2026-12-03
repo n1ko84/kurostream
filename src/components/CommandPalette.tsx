@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Flame, Loader2, Search, X } from 'lucide-react';
+import { ArrowRight, Flame, Loader2, RotateCcw, Search, X } from 'lucide-react';
 import { getDisplayTitle, type AnimeEntry, type TitleLang } from '../data/catalog';
-import { apiSearchAnime, type WatchlistRecord } from '../data/apiClient';
+import { apiSearchAnime, type SearchFilters, type WatchlistRecord } from '../data/apiClient';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -12,7 +12,36 @@ interface CommandPaletteProps {
   onClose: () => void;
   onSelect: (anime: AnimeEntry) => void;
   onSelectById: (id: number) => void;
+  onExploreDatabase: (filters: SearchFilters) => void;
 }
+
+const QUICK_FORMATS = ['ALL', 'TV', 'MOVIE', 'OVA', 'ONA', 'SPECIAL'];
+const QUICK_GENRES = [
+  'ALL',
+  'Action',
+  'Adventure',
+  'Comedy',
+  'Drama',
+  'Fantasy',
+  'Horror',
+  'Mecha',
+  'Mystery',
+  'Psychological',
+  'Romance',
+  'Sci-Fi',
+  'Slice of Life',
+  'Sports',
+  'Supernatural',
+  'Thriller',
+];
+const QUICK_RATINGS = [
+  { value: 0, label: 'Any Rating' },
+  { value: 9, label: '★ 9.0+' },
+  { value: 8, label: '★ 8.0+' },
+  { value: 7, label: '★ 7.0+' },
+  { value: 6, label: '★ 6.0+' },
+  { value: 5, label: '★ 5.0+' },
+];
 
 export default function CommandPalette({
   open,
@@ -23,18 +52,29 @@ export default function CommandPalette({
   onClose,
   onSelect,
   onSelectById,
+  onExploreDatabase,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
+  const [format, setFormat] = useState('ALL');
+  const [genre, setGenre] = useState('ALL');
+  const [minScore, setMinScore] = useState(0);
   const [tab, setTab] = useState<'ANIME' | 'WATCHLIST'>(initialTab);
   const [results, setResults] = useState<AnimeEntry[]>([]);
+  const [totalMatches, setTotalMatches] = useState(0);
   const [loading, setLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const hasActiveFilter = Boolean(query.trim() || format !== 'ALL' || genre !== 'ALL' || minScore > 0);
 
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
     setQuery('');
+    setFormat('ALL');
+    setGenre('ALL');
+    setMinScore(0);
     setResults([]);
+    setTotalMatches(0);
     const t = window.setTimeout(() => inputRef.current?.focus(), 20);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -48,36 +88,54 @@ export default function CommandPalette({
 
   useEffect(() => {
     if (!open || tab !== 'ANIME') return;
-    if (!query.trim()) {
+    if (!hasActiveFilter) {
       setResults([]);
+      setTotalMatches(0);
       setLoading(false);
       return;
     }
     let alive = true;
     setLoading(true);
     const timer = window.setTimeout(() => {
-      apiSearchAnime({ q: query.trim(), perPage: 8 }).then((res) => {
+      apiSearchAnime({
+        q: query.trim() || undefined,
+        format,
+        genres: genre !== 'ALL' ? [genre] : undefined,
+        minScore: minScore > 0 ? minScore : undefined,
+        sort: minScore > 0 && !query.trim() ? 'SCORE' : 'POPULAR',
+        perPage: 10,
+      }).then((res) => {
         if (!alive) return;
         setResults(res.items);
+        setTotalMatches(res.pageInfo.total);
         setLoading(false);
       });
-    }, 240);
+    }, 220);
     return () => {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [open, tab, query]);
+  }, [open, tab, query, format, genre, minScore, hasActiveFilter]);
 
   if (!open) return null;
 
-  const animeList = query.trim() ? results : trending.slice(0, 6);
+  const animeList = hasActiveFilter ? results : trending.slice(0, 6);
+
+  const handleOpenFullExplorer = () => {
+    onExploreDatabase({
+      q: query.trim(),
+      format,
+      genres: genre !== 'ALL' ? [genre] : [],
+      minScore: minScore > 0 ? minScore : undefined,
+    });
+  };
 
   return (
     <div
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Quick search command palette"
+      aria-label="Global anime database search"
       onClick={onClose}
     >
       <div className="cmd-dialog" onClick={(e) => e.stopPropagation()}>
@@ -91,9 +149,15 @@ export default function CommandPalette({
             ref={inputRef}
             type="text"
             className="splash-search-input"
-            placeholder="Search entire AniList database..."
+            placeholder="Search anime database by title, type, genre, or rating..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && tab === 'ANIME') {
+                e.preventDefault();
+                handleOpenFullExplorer();
+              }
+            }}
           />
           <div className="pill-tabs">
             {(['ANIME', 'WATCHLIST'] as const).map((t) => (
@@ -119,6 +183,69 @@ export default function CommandPalette({
           </button>
         </div>
 
+        {/* Dynamic Type / Genre / Rating Filter Bar */}
+        {tab === 'ANIME' && (
+          <div className="cmd-filter-bar">
+            <select
+              aria-label="Quick filter by type"
+              className="manga-select"
+              style={{ padding: '5px 8px', fontSize: 11.5 }}
+              value={format}
+              onChange={(e) => setFormat(e.target.value)}
+            >
+              {QUICK_FORMATS.map((f) => (
+                <option key={f} value={f}>
+                  {f === 'ALL' ? 'Type: All' : `Type: ${f}`}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Quick filter by genre"
+              className="manga-select"
+              style={{ padding: '5px 8px', fontSize: 11.5 }}
+              value={genre}
+              onChange={(e) => setGenre(e.target.value)}
+            >
+              {QUICK_GENRES.map((g) => (
+                <option key={g} value={g}>
+                  {g === 'ALL' ? 'Genre: All' : g}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Quick filter by minimum rating"
+              className="manga-select"
+              style={{ padding: '5px 8px', fontSize: 11.5 }}
+              value={minScore}
+              onChange={(e) => setMinScore(Number(e.target.value))}
+            >
+              {QUICK_RATINGS.map((r) => (
+                <option key={r.value} value={r.value}>
+                  {r.label}
+                </option>
+              ))}
+            </select>
+
+            {hasActiveFilter && (
+              <button
+                type="button"
+                className="btn-dark-outline"
+                style={{ padding: '5px 9px', fontSize: 11, marginLeft: 'auto' }}
+                onClick={() => {
+                  setQuery('');
+                  setFormat('ALL');
+                  setGenre('ALL');
+                  setMinScore(0);
+                }}
+              >
+                <RotateCcw size={11} /> Clear
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="cmd-results">
           <div
             style={{
@@ -135,10 +262,10 @@ export default function CommandPalette({
             <Flame size={12} color="var(--primary)" />
             {tab === 'WATCHLIST'
               ? 'SAVED WATCHLIST (SQLITE)'
-              : query.trim()
+              : hasActiveFilter
                 ? loading
-                  ? 'SEARCHING ANILIST...'
-                  : `DATABASE MATCHES (${animeList.length})`
+                  ? 'QUERYING DATABASE...'
+                  : `DATABASE MATCHES (${totalMatches.toLocaleString()})`
                 : 'TRENDING NOW'}
           </div>
 
@@ -178,7 +305,7 @@ export default function CommandPalette({
             )
           ) : animeList.length === 0 && !loading ? (
             <div style={{ padding: '24px 12px', textAlign: 'center', color: 'var(--zinc)', fontSize: 13 }}>
-              No database results found for “{query}”.
+              No database matches for the selected filters.
             </div>
           ) : (
             animeList.map((item, idx) => (
@@ -210,14 +337,30 @@ export default function CommandPalette({
                     {getDisplayTitle(item, lang)}
                   </div>
                   <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--zinc)' }}>
-                    ★ {item.score.toFixed(1)} · {item.format} · {item.year} · {item.studio}
+                    ★ {item.score.toFixed(1)} · {item.format} · {item.year} · {item.genres.slice(0, 2).join(', ')}
                   </div>
                 </div>
-                <span className="kbd">ENTER</span>
+                <span className="kbd">WATCH</span>
               </button>
             ))
           )}
         </div>
+
+        {tab === 'ANIME' && (
+          <div className="cmd-footer">
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--muted)' }}>
+              Press Enter to view all results with multi-genre &amp; season filters
+            </span>
+            <button
+              type="button"
+              className="btn-lime-solid"
+              style={{ padding: '6px 12px', fontSize: 11.5 }}
+              onClick={handleOpenFullExplorer}
+            >
+              Open Database Search <ArrowRight size={13} />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

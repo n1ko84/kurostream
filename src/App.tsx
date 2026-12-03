@@ -32,12 +32,11 @@ import {
   apiGetPosts,
   apiGetSchedule,
   apiGetWatchlist,
-  apiListProviders,
   apiSaveWatchlist,
   type HealthTelemetry,
   type HomeCollections,
-  type MediaProviderRecord,
   type ScheduleSlot,
+  type SearchFilters,
   type WatchlistRecord,
 } from './data/apiClient';
 import SplashLanding from './components/SplashLanding';
@@ -46,9 +45,8 @@ import WatchPage from './components/WatchPage';
 import CommandPalette from './components/CommandPalette';
 import GlobalChatBar from './components/GlobalChatBar';
 import CatalogSearchView from './components/CatalogSearchView';
-import ExtensionsView from './components/ExtensionsView';
 
-type ViewMode = 'splash' | 'home' | 'watch' | 'search' | 'schedule' | 'extensions';
+type ViewMode = 'splash' | 'home' | 'watch' | 'search' | 'schedule';
 
 function parseInitialRoute(): { view: ViewMode; watchId?: number } {
   const hash = window.location.hash.replace('#', '').toLowerCase();
@@ -59,7 +57,6 @@ function parseInitialRoute(): { view: ViewMode; watchId?: number } {
   if (hash === 'home') return { view: 'home' };
   if (hash === 'search') return { view: 'search' };
   if (hash === 'schedule') return { view: 'schedule' };
-  if (hash === 'extensions') return { view: 'extensions' };
   if (hash === 'splash') return { view: 'splash' };
   return { view: 'home' };
 }
@@ -83,7 +80,6 @@ export default function App() {
   const [collections, setCollections] = useState<HomeCollections>(DEFAULT_COLLECTIONS);
   const [scheduleDays, setScheduleDays] = useState<Record<ScheduleDay, ScheduleSlot[]>>(EMPTY_SCHEDULE);
   const [posts, setPosts] = useState<CommunityPost[]>(COMMUNITY_POSTS);
-  const [providers, setProviders] = useState<MediaProviderRecord[]>([]);
   const [apiSource, setApiSource] = useState<string>('loading');
   const [health, setHealth] = useState<HealthTelemetry | null>(null);
 
@@ -91,7 +87,7 @@ export default function App() {
   const [activeAnime, setActiveAnime] = useState<AnimeEntry>(
     () => FALLBACK_CATALOG.find((a) => a.id === initial.watchId) ?? FALLBACK_CATALOG[0],
   );
-  const [searchInitQuery, setSearchInitQuery] = useState('');
+  const [searchPreset, setSearchPreset] = useState<SearchFilters & { _seq?: number }>({});
   const [lang, setLang] = useState<TitleLang>('EN');
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
@@ -126,7 +122,7 @@ export default function App() {
     return Array.from(map.values());
   }, [collections]);
 
-  // Hydrate all backend metadata & extension provider endpoints in parallel on mount
+  // Hydrate all backend metadata endpoints in parallel on mount
   useEffect(() => {
     let alive = true;
     Promise.all([
@@ -135,8 +131,7 @@ export default function App() {
       apiGetPosts(),
       apiGetWatchlist(),
       apiGetHealth(),
-      apiListProviders(),
-    ]).then(([homeRes, schedRes, postsRes, watchRes, healthRes, provRes]) => {
+    ]).then(([homeRes, schedRes, postsRes, watchRes, healthRes]) => {
       if (!alive) return;
       setCollections(homeRes.data);
       setApiSource(homeRes.source);
@@ -144,7 +139,6 @@ export default function App() {
       setPosts(postsRes);
       if (watchRes) setWatchlist(watchRes);
       setHealth(healthRes);
-      setProviders(provRes);
 
         if (initial.watchId) {
           const all = [...homeRes.data.hero, ...homeRes.data.latest, ...homeRes.data.popular, ...homeRes.data.upcoming];
@@ -268,6 +262,12 @@ export default function App() {
     [combinedCatalog, openWatch],
   );
 
+  const openDatabaseSearch = useCallback((filters: SearchFilters = {}) => {
+    setSearchPreset({ ...filters, _seq: Date.now() });
+    setView('search');
+    window.scrollTo({ top: 0 });
+  }, []);
+
   const openRandom = useCallback(() => {
     const pick = combinedCatalog[Math.floor(Math.random() * combinedCatalog.length)] ?? FALLBACK_CATALOG[0];
     if (pick) openWatch(pick);
@@ -320,11 +320,7 @@ export default function App() {
             setView('schedule');
             window.scrollTo({ top: 0 });
           }}
-          onOpenSearch={(q) => {
-            setSearchInitQuery(q || '');
-            setView('search');
-            window.scrollTo({ top: 0 });
-          }}
+          onOpenSearch={(q) => openDatabaseSearch({ q: q || '' })}
           onSelectAnime={openWatch}
         />
       ) : (
@@ -485,18 +481,6 @@ export default function App() {
             >
               <SakugaIcon name="bookmark" size={19} />
             </button>
-            <button
-              type="button"
-              className={`sb-btn ${view === 'extensions' ? 'is-active' : ''}`}
-              data-tip={`Extensions (${providers.filter((p) => p.enabled).length})`}
-              aria-label="Self-Hosted Media Extensions"
-              onClick={() => {
-                setView('extensions');
-                window.scrollTo({ top: 0 });
-              }}
-            >
-              <SakugaIcon name="plug" size={19} />
-            </button>
             <button type="button" className="sb-btn" data-tip="Splash Landing" aria-label="Splash Landing" onClick={() => setView('splash')}>
               <SakugaIcon name="spark" size={19} />
             </button>
@@ -541,38 +525,25 @@ export default function App() {
                   setView('schedule');
                   window.scrollTo({ top: 0 });
                 }}
-                onOpenSearch={() => {
-                  setSearchInitQuery('');
-                  setView('search');
-                  window.scrollTo({ top: 0 });
-                }}
+                onOpenSearch={() => openDatabaseSearch({})}
               />
             )}
 
             {view === 'watch' && (
               <WatchPage
                 anime={activeAnime}
-                providers={providers}
                 lang={lang}
                 inWatchlist={watchlist.some((w) => w.animeId === activeAnime.id)}
                 onToggleWatchlist={toggleWatchlist}
                 onBack={() => setView('home')}
                 onOpenAnimeById={openAnimeById}
-                onOpenExtensions={() => {
-                  setView('extensions');
-                  window.scrollTo({ top: 0 });
-                }}
               />
-            )}
-
-            {view === 'extensions' && (
-              <ExtensionsView providers={providers} onProvidersChange={setProviders} />
             )}
 
             {(view === 'search' || view === 'schedule') && (
               <CatalogSearchView
                 mode={view}
-                initialQuery={searchInitQuery}
+                initialFilters={searchPreset}
                 scheduleDays={scheduleDays}
                 lang={lang}
                 onWatch={openWatch}
@@ -614,6 +585,10 @@ export default function App() {
         onClose={() => setPaletteOpen(false)}
         onSelect={openWatch}
         onSelectById={openAnimeById}
+        onExploreDatabase={(filters) => {
+          setPaletteOpen(false);
+          openDatabaseSearch(filters);
+        }}
       />
 
       <SakugaToastHost />

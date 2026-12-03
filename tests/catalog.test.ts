@@ -26,6 +26,18 @@ describe('KuroStream Catalog Engine', () => {
 
     const sciFi = filterCatalog(FALLBACK_CATALOG, { genre: 'Sci-Fi' });
     expect(sciFi.length).toBeGreaterThanOrEqual(4);
+
+    const highRatedAction = filterCatalog(FALLBACK_CATALOG, {
+      format: 'TV',
+      genres: ['Action', 'Sci-Fi'],
+      minScore: 8.5,
+      sort: 'SCORE',
+    });
+    expect(highRatedAction.every((i) => i.format === 'TV' && i.score >= 8.5)).toBe(true);
+    expect(highRatedAction.every((i) => i.genres.includes('Action') && i.genres.includes('Sci-Fi'))).toBe(true);
+    for (let i = 1; i < highRatedAction.length; i++) {
+      expect(highRatedAction[i - 1].score).toBeGreaterThanOrEqual(highRatedAction[i].score);
+    }
   });
 
   it('ranks top trending entries across DAY, WEEK, and MONTH periods', () => {

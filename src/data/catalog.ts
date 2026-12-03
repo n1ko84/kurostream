@@ -13,7 +13,7 @@ export interface AnimeEntry {
   bannerImage: string;
   accentColor: string;
   score: number;
-  format: 'TV' | 'ONA' | 'MOVIE' | 'OVA';
+  format: 'TV' | 'ONA' | 'MOVIE' | 'OVA' | 'SPECIAL';
   status: 'RELEASING' | 'FINISHED' | 'NOT_YET_RELEASED';
   year: number;
   duration: number;
@@ -659,18 +659,42 @@ export function getDisplayTitle(item: AnimeEntry, lang: TitleLang): string {
 
 export function filterCatalog(
   items: AnimeEntry[],
-  opts: { query?: string; subFilter?: SubFilter; format?: string; genre?: string },
+  opts: {
+    query?: string;
+    subFilter?: SubFilter;
+    format?: string;
+    genre?: string;
+    genres?: string[];
+    minScore?: number;
+    status?: string;
+    year?: number;
+    sort?: string;
+  },
 ): AnimeEntry[] {
   const q = (opts.query ?? '').trim().toLowerCase();
   const sub = opts.subFilter ?? 'ALL';
-  const fmt = opts.format ?? 'ALL';
-  const genre = opts.genre ?? 'ALL';
+  const fmt = (opts.format ?? 'ALL').toUpperCase();
+  const singleGenre = opts.genre && opts.genre !== 'ALL' ? [opts.genre] : [];
+  const requiredGenres = Array.from(
+    new Set([...singleGenre, ...(opts.genres ?? [])].map((g) => g.trim()).filter((g) => g && g !== 'ALL')),
+  );
+  const minScore = typeof opts.minScore === 'number' && Number.isFinite(opts.minScore) ? opts.minScore : 0;
+  const status = (opts.status ?? 'ALL').toUpperCase();
+  const year = typeof opts.year === 'number' && Number.isFinite(opts.year) && opts.year > 0 ? opts.year : 0;
 
-  return items.filter((item) => {
+  const filtered = items.filter((item) => {
     if (sub === 'SUB' && item.episodesSub <= 0) return false;
     if (sub === 'DUB' && item.episodesDub <= 0) return false;
     if (fmt !== 'ALL' && item.format !== fmt) return false;
-    if (genre !== 'ALL' && !item.genres.some((g) => g.toLowerCase() === genre.toLowerCase())) return false;
+    if (status !== 'ALL' && item.status !== status) return false;
+    if (year > 0 && item.year !== year) return false;
+    if (minScore > 0 && item.score < minScore) return false;
+    if (
+      requiredGenres.length > 0 &&
+      !requiredGenres.every((req) => item.genres.some((g) => g.toLowerCase() === req.toLowerCase()))
+    ) {
+      return false;
+    }
     if (!q) return true;
     return (
       item.titleEn.toLowerCase().includes(q) ||
@@ -679,6 +703,18 @@ export function filterCatalog(
       item.studio.toLowerCase().includes(q)
     );
   });
+
+  const sort = (opts.sort ?? '').toUpperCase();
+  if (sort === 'SCORE') {
+    return [...filtered].sort((a, b) => b.score - a.score || a.popularityRank - b.popularityRank);
+  }
+  if (sort === 'NEWEST') {
+    return [...filtered].sort((a, b) => b.year - a.year || b.score - a.score);
+  }
+  if (sort === 'TITLE') {
+    return [...filtered].sort((a, b) => a.titleEn.localeCompare(b.titleEn));
+  }
+  return filtered;
 }
 
 export function getTrendingByPeriod(items: AnimeEntry[], period: TrendingPeriod): AnimeEntry[] {

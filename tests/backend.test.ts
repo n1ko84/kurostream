@@ -1,9 +1,13 @@
 import type { AddressInfo } from 'node:net';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../server/index';
 import { createDatabase } from '../server/db';
 import { buildFallbackEpisodes } from '../server/providers/jikan';
-import { normalizeBaseUrl } from '../server/providers/providerProtocol';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  delete process.env.ANIVEXA_API_URL;
+});
 
 describe('KuroStream SQLite Metadata & Persistence Layer', () => {
   it('caches and expires JSON API payloads in SQLite', () => {
@@ -73,81 +77,147 @@ describe('KuroStream SQLite Metadata & Persistence Layer', () => {
   });
 });
 
-describe('Self-Hosted Media Provider Extensions', () => {
-  it('validates and normalizes http/https provider URLs cleanly', () => {
-    expect(normalizeBaseUrl('https://media.example.com/api/provider///')).toBe('https://media.example.com/api/provider');
-    expect(() => normalizeBaseUrl('file:///etc/passwd')).toThrow();
-    expect(() => normalizeBaseUrl('not-a-url')).toThrow();
-  });
+describe('Direct Backend Streaming API', () => {
+  it('serves episodes and proxied streams directly via /api/v1/watch without provider endpoints', async () => {
+    const realFetch = globalThis.fetch;
+    process.env.ANIVEXA_API_URL = 'http://anivexa.mock';
 
-  it('persists media providers in SQLite, masks secrets on public list, toggles, and deletes', () => {
-    const db = createDatabase(':memory:');
-    // Built-in open-media demo provider is seeded by default
-    expect(db.listProviders().some((p) => p.id === 'builtin-open-media')).toBe(true);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.startsWith('http://anivexa.mock/episodes/')) {
+          if (url.includes('/episodes/anikoto/')) {
+            return new Response(
+              JSON.stringify({
+                anikoto: {
+                  episodes: {
+                    sub: [{ id: 'watch/anikoto/154587/sub/anikoto-1', number: 1, title: "The Journey's End" }],
+                    dub: [{ id: 'watch/anikoto/154587/dub/anikoto-1', number: 1, title: "The Journey's End" }],
+                  },
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.startsWith('http://anivexa.mock/watch/anikoto/154587/dub/anikoto-1')) {
+          return new Response(
+            JSON.stringify({
+              streams: [
+                {
+                  url: 'https://cdn.example.com/master.m3u8',
+                  type: 'hls',
+                  server: 'HD-1',
+                  referer: 'https://megaplay.buzz/',
+                  subtitles: [{ url: 'https://cdn.example.com/en.vtt', srclang: 'en', label: 'English' }],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return realFetch(input, init);
+      }),
+    );
 
-    const saved = db.upsertProvider({
-      id: 'homelab-media',
-      name: 'My Proxmox Media',
-      baseUrl: 'http://192.168.1.50:4100/api/provider',
-      apiKey: 'super-secret-token',
-      formats: ['hls', 'mp4'],
-    });
-    expect(saved.hasApiKey).toBe(true);
-    expect(saved.apiKey).toBeUndefined();
-
-    const withSecret = db.getProviderById('homelab-media', true);
-    expect(withSecret?.apiKey).toBe('super-secret-token');
-
-    const disabled = db.setProviderEnabled('homelab-media', false);
-    expect(disabled?.enabled).toBe(false);
-
-    expect(db.deleteProvider('homelab-media')).toBe(true);
-    expect(db.getProviderById('homelab-media')).toBeNull();
-  });
-
-  it('installs, pings, and fetches episodes/streams from the built-in open-media provider', async () => {
     const kuroSrv = createApp(createDatabase(':memory:')).listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => kuroSrv.once('listening', resolve));
-
     const kuroPort = (kuroSrv.address() as AddressInfo).port;
     const kuroOrigin = `http://127.0.0.1:${kuroPort}`;
 
     try {
-      const installRes = await fetch(`${kuroOrigin}/api/v1/providers`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          baseUrl: `${kuroOrigin}/api/provider-demo`,
-        }),
-      });
-      expect(installRes.status).toBe(201);
-      const installed = (await installRes.json()) as { item: { id: string } };
-      expect(installed.item.id).toBe('builtin-open-media');
-
-      const pingRes = await fetch(`${kuroOrigin}/api/v1/providers/${installed.item.id}/ping`, {
-        method: 'POST',
-      });
-      expect(pingRes.status).toBe(200);
-      const pingData = (await pingRes.json()) as { ok: boolean; manifest?: { id: string } };
-      expect(pingData.ok).toBe(true);
-      expect(pingData.manifest?.id).toBe('builtin-open-media');
-
-      const epsRes = await fetch(`${kuroOrigin}/api/v1/providers/${installed.item.id}/episodes/154587`);
+      const epsRes = await realFetch(`${kuroOrigin}/api/v1/watch/154587/episodes`);
       expect(epsRes.status).toBe(200);
-      const epsData = (await epsRes.json()) as { episodes: Array<{ id: string; number: number }> };
-      expect(epsData.episodes.length).toBeGreaterThanOrEqual(1);
+      const epsData = (await epsRes.json()) as { episodes: Array<{ id: string; number: number; audio?: string[] }> };
+      const dubEp = epsData.episodes.find((e) => e.audio?.includes('DUB'));
+      expect(dubEp).toBeDefined();
 
-      const streamsRes = await fetch(
-        `${kuroOrigin}/api/v1/providers/${installed.item.id}/streams/${encodeURIComponent(epsData.episodes[0].id)}?audio=DUB`,
+      const streamsRes = await realFetch(
+        `${kuroOrigin}/api/v1/watch/154587/streams/${encodeURIComponent(dubEp!.id)}?audio=DUB`,
       );
       expect(streamsRes.status).toBe(200);
       const streamsData = (await streamsRes.json()) as {
-        sources: Array<{ type: string; url: string; audio?: string }>;
+        sources: Array<{ type: string; url: string; quality: string; audio?: string }>;
         subtitles: Array<{ lang: string; url: string }>;
       };
-      expect(streamsData.sources.length).toBeGreaterThanOrEqual(2);
+      expect(streamsData.sources).toHaveLength(1);
+      expect(streamsData.sources[0].quality).toBe('Server 1');
       expect(streamsData.sources[0].audio).toBe('DUB');
-      expect(streamsData.subtitles.length).toBeGreaterThanOrEqual(1);
+      expect(streamsData.sources[0].url).toMatch(/^\/api\/v1\/stream-proxy\/hls\?sid=/);
+      expect(streamsData.subtitles[0].url).toMatch(/^\/api\/v1\/stream-proxy\/sub\?sid=/);
+
+      // Legacy provider management endpoints should no longer be exposed
+      const legacyRes = await realFetch(`${kuroOrigin}/api/v1/providers`);
+      expect(legacyRes.status).toBe(404);
+    } finally {
+      await new Promise<void>((resolve) => kuroSrv.close(() => resolve()));
+    }
+  });
+
+  it('forwards dynamic type, multi-genre, rating, season, and year filters to AniList search', async () => {
+    const realFetch = globalThis.fetch;
+    let capturedVariables: Record<string, unknown> | null = null;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === 'https://graphql.anilist.co') {
+          const parsed = JSON.parse(String(init?.body || '{}')) as { variables?: Record<string, unknown> };
+          capturedVariables = parsed.variables ?? null;
+          return new Response(
+            JSON.stringify({
+              data: {
+                Page: {
+                  pageInfo: { total: 1, currentPage: 1, lastPage: 1, hasNextPage: false },
+                  media: [
+                    {
+                      id: 154587,
+                      title: { english: "Frieren: Beyond Journey's End", romaji: 'Sousou no Frieren' },
+                      averageScore: 91,
+                      format: 'TV',
+                      status: 'FINISHED',
+                      seasonYear: 2023,
+                      genres: ['Adventure', 'Fantasy'],
+                    },
+                  ],
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return realFetch(input, init);
+      }),
+    );
+
+    const kuroSrv = createApp(createDatabase(':memory:')).listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => kuroSrv.once('listening', resolve));
+    const kuroPort = (kuroSrv.address() as AddressInfo).port;
+
+    try {
+      const res = await realFetch(
+        `http://127.0.0.1:${kuroPort}/api/v1/search?q=frieren&format=TV&genres=Adventure,Fantasy&minScore=9&status=FINISHED&year=2023&season=FALL&sort=SCORE`,
+      );
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as { items: Array<{ id: number; score: number }> };
+      expect(data.items).toHaveLength(1);
+      expect(data.items[0].id).toBe(154587);
+      expect(capturedVariables).toMatchObject({
+        search: 'frieren',
+        format: 'TV',
+        genreIn: ['Adventure', 'Fantasy'],
+        averageScoreGreater: 89,
+        status: 'FINISHED',
+        seasonYear: 2023,
+        season: 'FALL',
+        sort: ['SCORE_DESC'],
+      });
     } finally {
       await new Promise<void>((resolve) => kuroSrv.close(() => resolve()));
     }

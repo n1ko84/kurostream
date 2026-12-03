@@ -44,19 +44,6 @@ export interface DbChatMessage {
   time: string;
 }
 
-export interface MediaProviderRecord {
-  id: string;
-  name: string;
-  baseUrl: string;
-  apiKey?: string;
-  hasApiKey: boolean;
-  enabled: boolean;
-  version: string;
-  description: string;
-  formats: Array<'hls' | 'mp4'>;
-  createdAt: number;
-}
-
 let cacheHits = 0;
 let cacheMisses = 0;
 
@@ -109,38 +96,7 @@ export function createDatabase(dbFilePath?: string) {
       time_label TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
-
-    CREATE TABLE IF NOT EXISTS media_providers (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      base_url TEXT NOT NULL,
-      api_key TEXT NOT NULL DEFAULT '',
-      enabled INTEGER NOT NULL DEFAULT 1,
-      version TEXT NOT NULL DEFAULT '1.0.0',
-      description TEXT NOT NULL DEFAULT '',
-      formats_json TEXT NOT NULL DEFAULT '["hls","mp4"]',
-      created_at INTEGER NOT NULL
-    );
   `);
-
-  // Seed built-in reference self-hosted provider once
-  const provCountRow = db.prepare('SELECT COUNT(*) as cnt FROM media_providers').get();
-  if (Number(provCountRow?.cnt ?? 0) === 0) {
-    const port = process.env.PORT || '4000';
-    db.prepare(
-      'INSERT INTO media_providers (id, name, base_url, api_key, enabled, version, description, formats_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    ).run(
-      'builtin-open-media',
-      'Built-In Open Media Provider',
-      `http://localhost:${port}/api/provider-demo`,
-      '',
-      1,
-      '1.0.0',
-      'Reference self-hosted provider serving open-license Blender HLS/MP4 demos + WebVTT captions.',
-      '["hls","mp4"]',
-      Date.now(),
-    );
-  }
 
   // Seed initial community posts once
   const postCountRow = db.prepare('SELECT COUNT(*) as cnt FROM community_posts').get();
@@ -313,87 +269,6 @@ export function createDatabase(dbFilePath?: string) {
     return { id, user: cleanUser, rankStyle, text: cleanText, time };
   }
 
-  function mapProviderRow(r: Record<string, unknown>, includeSecret = false): MediaProviderRecord {
-    let formats: Array<'hls' | 'mp4'> = ['hls', 'mp4'];
-    try {
-      formats = JSON.parse(String(r.formats_json || '["hls","mp4"]')) as Array<'hls' | 'mp4'>;
-    } catch {
-      formats = ['hls', 'mp4'];
-    }
-    const rawKey = String(r.api_key || '');
-    return {
-      id: String(r.id),
-      name: String(r.name),
-      baseUrl: String(r.base_url),
-      ...(includeSecret ? { apiKey: rawKey } : {}),
-      hasApiKey: rawKey.length > 0,
-      enabled: Number(r.enabled) === 1,
-      version: String(r.version || '1.0.0'),
-      description: String(r.description || ''),
-      formats,
-      createdAt: Number(r.created_at),
-    };
-  }
-
-  function listProviders(includeSecret = false): MediaProviderRecord[] {
-    const rows = db.prepare('SELECT * FROM media_providers ORDER BY created_at ASC').all();
-    return rows.map((r) => mapProviderRow(r, includeSecret));
-  }
-
-  function getProviderById(id: string, includeSecret = false): MediaProviderRecord | null {
-    const row = db.prepare('SELECT * FROM media_providers WHERE id = ?').get(id);
-    return row ? mapProviderRow(row, includeSecret) : null;
-  }
-
-  function upsertProvider(input: {
-    id: string;
-    name: string;
-    baseUrl: string;
-    apiKey?: string;
-    enabled?: boolean;
-    version?: string;
-    description?: string;
-    formats?: Array<'hls' | 'mp4'>;
-  }): MediaProviderRecord {
-    const now = Date.now();
-    const enabledInt = input.enabled === false ? 0 : 1;
-    const formatsJson = JSON.stringify(input.formats && input.formats.length > 0 ? input.formats : ['hls', 'mp4']);
-    db.prepare(
-      `INSERT INTO media_providers (id, name, base_url, api_key, enabled, version, description, formats_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         name=excluded.name,
-         base_url=excluded.base_url,
-         api_key=excluded.api_key,
-         enabled=excluded.enabled,
-         version=excluded.version,
-         description=excluded.description,
-         formats_json=excluded.formats_json`,
-    ).run(
-      input.id,
-      input.name,
-      input.baseUrl,
-      input.apiKey || '',
-      enabledInt,
-      input.version || '1.0.0',
-      input.description || '',
-      formatsJson,
-      now,
-    );
-    return getProviderById(input.id, false)!;
-  }
-
-  function setProviderEnabled(id: string, enabled: boolean): MediaProviderRecord | null {
-    const res = db.prepare('UPDATE media_providers SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, id);
-    if (res.changes === 0) return null;
-    return getProviderById(id, false);
-  }
-
-  function deleteProvider(id: string): boolean {
-    const res = db.prepare('DELETE FROM media_providers WHERE id = ?').run(id);
-    return res.changes > 0;
-  }
-
   return {
     getCached,
     setCached,
@@ -406,11 +281,6 @@ export function createDatabase(dbFilePath?: string) {
     upvotePost,
     listChat,
     addChat,
-    listProviders,
-    getProviderById,
-    upsertProvider,
-    setProviderEnabled,
-    deleteProvider,
   };
 }
 

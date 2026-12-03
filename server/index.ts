@@ -13,18 +13,20 @@ import {
 } from './providers/anilist';
 import { buildFallbackEpisodes, fetchJikanEpisodes } from './providers/jikan';
 import {
-  fetchProviderEpisodes,
-  fetchProviderStreams,
-  normalizeBaseUrl,
-  probeProviderManifest,
-} from './providers/providerProtocol';
-import { FALLBACK_CATALOG, OPEN_LICENSE_STREAMS, filterCatalog, type ScheduleDay } from '../src/data/catalog';
+  fetchAnivexaEpisodes,
+  fetchAnivexaStreams,
+  getAnivexaBaseUrl,
+  type StreamEpisode,
+} from './providers/anivexa';
+import { handleStreamProxyRequest } from './providers/streamProxy';
+import { FALLBACK_CATALOG, filterCatalog, type ScheduleDay } from '../src/data/catalog';
 
 const TTL_HOME_MS = 15 * 60 * 1000; // 15 min
 const TTL_SEARCH_MS = 10 * 60 * 1000; // 10 min
 const TTL_SCHEDULE_MS = 20 * 60 * 1000; // 20 min
 const TTL_DETAIL_MS = 60 * 60 * 1000; // 60 min
 const TTL_EPISODES_MS = 24 * 60 * 60 * 1000; // 24 h
+const TTL_WATCH_EPISODES_MS = 10 * 60 * 1000; // 10 min
 
 function buildFallbackHome(): HomeCollections {
   return {
@@ -49,9 +51,8 @@ export function createApp(db: KuroDb = createDatabase()) {
   app.get('/api/v1/health', (_req, res) => {
     res.json({
       status: 'ok',
-      service: 'kurostream-metadata-api',
+      service: 'kurostream-api',
       uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
-      providers: ['AniList GraphQL v2', 'Jikan v4 (MyAnimeList Episodes)'],
       sqlite: db.getCacheStats(),
     });
   });
@@ -76,24 +77,59 @@ export function createApp(db: KuroDb = createDatabase()) {
   app.get('/api/v1/search', async (req, res) => {
     const q = String(req.query.q ?? '').trim();
     const format = String(req.query.format ?? 'ALL').toUpperCase();
-    const genre = String(req.query.genre ?? 'ALL');
+    const genre = String(req.query.genre ?? 'ALL').trim();
+    const rawGenres = String(req.query.genres ?? '').trim();
+    const genres = Array.from(
+      new Set(
+        [
+          ...(genre && genre !== 'ALL' ? [genre] : []),
+          ...(rawGenres ? rawGenres.split(',') : []),
+        ]
+          .map((g) => g.trim())
+          .filter((g) => g && g !== 'ALL'),
+      ),
+    );
+    const minScoreRaw = Number.parseFloat(String(req.query.minScore ?? '0'));
+    const minScore = Number.isFinite(minScoreRaw) && minScoreRaw > 0 ? Math.min(10, Math.max(0, minScoreRaw)) : 0;
     const status = String(req.query.status ?? 'ALL').toUpperCase();
+    const yearRaw = Number.parseInt(String(req.query.year ?? '0'), 10);
+    const year = Number.isFinite(yearRaw) && yearRaw >= 1960 && yearRaw <= 2030 ? yearRaw : 0;
+    const season = String(req.query.season ?? 'ALL').toUpperCase();
     const sort = String(req.query.sort ?? 'POPULAR').toUpperCase();
     const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
     const perPage = Math.min(24, Math.max(6, Number.parseInt(String(req.query.perPage ?? '18'), 10) || 18));
 
-    const cacheKey = `search:${q.toLowerCase()}|${format}|${genre}|${status}|${sort}|${page}|${perPage}`;
+    const cacheKey = `search:v2:${q.toLowerCase()}|${format}|${genres.join(',')}|${minScore}|${status}|${year}|${season}|${sort}|${page}|${perPage}`;
     const cached = db.getCached(cacheKey);
     if (cached) {
       return res.json({ ...(cached as Record<string, unknown>), cached: true, source: 'anilist+sqlite' });
     }
 
     try {
-      const result = await searchAnilistCatalog({ q, format, genre, status, sort, page, perPage });
+      const result = await searchAnilistCatalog({
+        q,
+        format,
+        genres,
+        minScore: minScore > 0 ? minScore : undefined,
+        status,
+        year: year > 0 ? year : undefined,
+        season: season !== 'ALL' ? season : undefined,
+        sort,
+        page,
+        perPage,
+      });
       db.setCached(cacheKey, result, TTL_SEARCH_MS);
       return res.json({ ...result, cached: false, source: 'anilist+sqlite' });
     } catch {
-      const filtered = filterCatalog(FALLBACK_CATALOG, { query: q, format, genre });
+      const filtered = filterCatalog(FALLBACK_CATALOG, {
+        query: q,
+        format,
+        genres,
+        minScore: minScore > 0 ? minScore : undefined,
+        status,
+        year: year > 0 ? year : undefined,
+        sort,
+      });
       return res.json({
         items: filtered,
         pageInfo: { total: filtered.length, currentPage: 1, lastPage: 1, hasNextPage: false },
@@ -298,190 +334,69 @@ export function createApp(db: KuroDb = createDatabase()) {
   });
 
   // ==========================================================================
-  // 10. Built-In Reference Open-Media Self-Hosted Provider (/api/provider-demo)
-  //     Implements the exact 3-endpoint Self-Hosted Provider Protocol using
-  //     open-license Blender Foundation demos + live WebVTT sample captions.
+  // 10. Direct Streaming Backend API (/api/v1/watch/*)
+  //     Backed by the configured Anivexa service on the server side.
   // ==========================================================================
-  app.get('/api/provider-demo/manifest.json', (_req, res) => {
-    res.json({
-      id: 'builtin-open-media',
-      name: 'Built-In Open Media Provider',
-      version: '1.0.0',
-      description: 'Reference self-hosted provider serving open-license HLS (.m3u8) & MP4 demos + WebVTT captions.',
-      formats: ['hls', 'mp4'],
-    });
-  });
-
-  app.get('/api/provider-demo/anime/:anilistId/episodes', (req, res) => {
-    const anilistId = req.params.anilistId;
-    const episodes = Array.from({ length: 12 }, (_, idx) => ({
-      id: `${anilistId}-ep-${idx + 1}`,
-      number: idx + 1,
-      title: `Open Media Demo — Episode ${idx + 1}`,
-      audio: ['SUB', 'DUB'],
-    }));
-    res.json({ episodes });
-  });
-
-  app.get('/api/provider-demo/subtitles/:episodeId.vtt', (req, res) => {
-    res.type('text/vtt; charset=utf-8');
-    res.send(
-      `WEBVTT\n\n00:00:01.000 --> 00:00:06.000\n[KURO:STREAM Provider Extension Active — ${req.params.episodeId}]\n\n00:00:06.500 --> 00:00:13.000\nSoft WebVTT captions + adaptive HLS playback ready for your self-hosted server.\n`,
-    );
-  });
-
-  app.get('/api/provider-demo/streams/:episodeId', (req, res) => {
-    const epId = req.params.episodeId;
-    const epNumMatch = epId.match(/(\d+)$/);
-    const epNum = epNumMatch ? Number.parseInt(epNumMatch[1], 10) : 1;
-    const rawAudio = String(req.query.audio || '').toUpperCase();
-    const audio: 'SUB' | 'DUB' = rawAudio === 'DUB' ? 'DUB' : 'SUB';
-    const demoMp4 = OPEN_LICENSE_STREAMS[(epNum - 1) % OPEN_LICENSE_STREAMS.length];
-    const base = `${req.protocol}://${req.get('host')}`;
-    res.json({
-      sources: [
-        {
-          quality: `Adaptive HLS (${audio})`,
-          type: 'hls',
-          url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-          audio,
-        },
-        {
-          quality: `720p MP4 (${audio})`,
-          type: 'mp4',
-          url: demoMp4.url,
-          audio,
-        },
-      ],
-      subtitles: [
-        {
-          lang: 'en',
-          label: 'English (VTT)',
-          url: `${base}/api/provider-demo/subtitles/${encodeURIComponent(epId)}.vtt`,
-        },
-      ],
-    });
-  });
-
-  // ==========================================================================
-  // 11. Self-Hosted Provider Extensions Manager API (/api/v1/providers)
-  // ==========================================================================
-  app.get('/api/v1/providers', (_req, res) => {
-    res.json({ items: db.listProviders(false) });
-  });
-
-  app.post('/api/v1/providers/test', async (req, res) => {
-    const body = req.body as { baseUrl?: string; apiKey?: string };
-    if (!body.baseUrl) {
-      return res.status(400).json({ error: 'baseUrl is required' });
-    }
-    try {
-      const cleanUrl = normalizeBaseUrl(body.baseUrl);
-      const manifest = await probeProviderManifest(cleanUrl, body.apiKey);
-      return res.json({ ok: true, baseUrl: cleanUrl, manifest });
-    } catch (err) {
-      return res.status(422).json({
-        ok: false,
-        error: err instanceof Error ? err.message : 'Failed to load manifest.json',
-      });
-    }
-  });
-
-  app.post('/api/v1/providers', async (req, res) => {
-    const body = req.body as { baseUrl?: string; apiKey?: string; name?: string };
-    if (!body.baseUrl) {
-      return res.status(400).json({ error: 'baseUrl is required' });
-    }
-    try {
-      const cleanUrl = normalizeBaseUrl(body.baseUrl);
-      const manifest = await probeProviderManifest(cleanUrl, body.apiKey);
-      const saved = db.upsertProvider({
-        id: manifest.id,
-        name: (body.name && body.name.trim()) || manifest.name,
-        baseUrl: cleanUrl,
-        apiKey: body.apiKey || '',
-        enabled: true,
-        version: manifest.version,
-        description: manifest.description || '',
-        formats: manifest.formats,
-      });
-      return res.status(201).json({ item: saved, manifest });
-    } catch (err) {
-      return res.status(422).json({
-        error: err instanceof Error ? err.message : 'Could not validate provider manifest.json',
-      });
-    }
-  });
-
-  app.patch('/api/v1/providers/:id', (req, res) => {
-    const body = req.body as { enabled?: boolean };
-    if (typeof body.enabled !== 'boolean') {
-      return res.status(400).json({ error: 'enabled boolean is required' });
-    }
-    const updated = db.setProviderEnabled(req.params.id, body.enabled);
-    if (!updated) return res.status(404).json({ error: 'Provider not found' });
-    return res.json({ item: updated });
-  });
-
-  app.delete('/api/v1/providers/:id', (req, res) => {
-    const deleted = db.deleteProvider(req.params.id);
-    if (!deleted) return res.status(404).json({ error: 'Provider not found' });
-    return res.json({ deleted: true });
-  });
-
-  app.post('/api/v1/providers/:id/ping', async (req, res) => {
-    const prov = db.getProviderById(req.params.id, true);
-    if (!prov) {
-      return res.status(404).json({ ok: false, error: 'Provider not found' });
-    }
-    try {
-      const manifest = await probeProviderManifest(prov.baseUrl, prov.apiKey);
-      return res.json({ ok: true, baseUrl: prov.baseUrl, manifest });
-    } catch (err) {
-      return res.status(422).json({
-        ok: false,
-        error: err instanceof Error ? err.message : 'Failed to reach manifest.json',
-      });
-    }
-  });
-
-  app.get('/api/v1/providers/:id/episodes/:anilistId', async (req, res) => {
-    const prov = db.getProviderById(req.params.id, true);
-    if (!prov || !prov.enabled) {
-      return res.status(404).json({ error: 'Provider not found or disabled' });
-    }
+  app.get('/api/v1/watch/:anilistId/episodes', async (req, res) => {
     const anilistId = Number.parseInt(req.params.anilistId, 10);
-    if (Number.isNaN(anilistId)) {
-      return res.status(400).json({ error: 'Invalid anilistId' });
+    if (!Number.isSafeInteger(anilistId) || anilistId <= 0) {
+      return res.status(400).json({ error: 'Invalid anilistId', episodes: [] });
+    }
+    const cacheKey = `watch:episodes:v3:${anilistId}`;
+    const cached = db.getCached<StreamEpisode[]>(cacheKey);
+    if (cached && cached.length > 0) {
+      return res.json({ episodes: cached, cached: true });
     }
     try {
-      const episodes = await fetchProviderEpisodes(prov.baseUrl, anilistId, prov.apiKey);
-      return res.json({ providerId: prov.id, episodes });
+      const episodes = await fetchAnivexaEpisodes(getAnivexaBaseUrl(), anilistId);
+      if (episodes.length > 0) {
+        db.setCached(cacheKey, episodes, TTL_WATCH_EPISODES_MS);
+      }
+      return res.json({ episodes, cached: false });
     } catch (err) {
       return res.status(502).json({
-        error: err instanceof Error ? err.message : 'Failed to fetch episodes from provider',
+        error: err instanceof Error ? err.message : 'Failed to load episode streams',
         episodes: [],
       });
     }
   });
 
-  app.get('/api/v1/providers/:id/streams/:episodeId', async (req, res) => {
-    const prov = db.getProviderById(req.params.id, true);
-    if (!prov || !prov.enabled) {
-      return res.status(404).json({ error: 'Provider not found or disabled' });
+  app.get('/api/v1/watch/:anilistId/streams/:episodeId', async (req, res) => {
+    const anilistId = Number.parseInt(req.params.anilistId, 10);
+    const rawAudio = String(req.query.audio || 'SUB').toUpperCase();
+    const audio: 'SUB' | 'DUB' = rawAudio === 'DUB' ? 'DUB' : 'SUB';
+    if (!Number.isSafeInteger(anilistId) || anilistId <= 0) {
+      return res.status(400).json({ error: 'Invalid anilistId', sources: [], subtitles: [] });
     }
-    const rawAudio = String(req.query.audio || '').toUpperCase();
-    const audio: 'SUB' | 'DUB' | undefined = rawAudio === 'SUB' || rawAudio === 'DUB' ? rawAudio : undefined;
     try {
-      const result = await fetchProviderStreams(prov.baseUrl, req.params.episodeId, prov.apiKey, audio);
-      return res.json({ providerId: prov.id, providerName: prov.name, ...result });
+      const result = await fetchAnivexaStreams(getAnivexaBaseUrl(), anilistId, req.params.episodeId, audio);
+      return res.json(result);
     } catch (err) {
       return res.status(502).json({
-        error: err instanceof Error ? err.message : 'Failed to fetch streams from provider',
+        error: err instanceof Error ? err.message : 'Failed to load video streams',
         sources: [],
         subtitles: [],
       });
     }
+  });
+
+  // ==========================================================================
+  // 11. Signed Stream & Subtitle Proxy (/api/v1/stream-proxy/*)
+  // ==========================================================================
+  app.get('/api/v1/stream-proxy/hls', (req, res) => {
+    void handleStreamProxyRequest(req, res, 'hls');
+  });
+
+  app.get('/api/v1/stream-proxy/seg', (req, res) => {
+    void handleStreamProxyRequest(req, res, 'seg');
+  });
+
+  app.get('/api/v1/stream-proxy/raw', (req, res) => {
+    void handleStreamProxyRequest(req, res, 'raw');
+  });
+
+  app.get('/api/v1/stream-proxy/sub', (req, res) => {
+    void handleStreamProxyRequest(req, res, 'sub');
   });
 
   return app;
@@ -496,6 +411,6 @@ if (isDirectRun) {
   const port = Number.parseInt(process.env.PORT || '4000', 10);
   const app = createApp();
   app.listen(port, () => {
-    console.log(`[KuroStream API] listening on http://localhost:${port} (SQLite + AniList + Jikan)`);
+    console.log(`[KuroStream API] listening on http://localhost:${port} (SQLite + AniList + Jikan + Streaming)`);
   });
 }

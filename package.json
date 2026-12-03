@@ -7,7 +7,6 @@
   "scripts": {
     "dev": "concurrently -k -n API,WEB -c green,cyan \"npm run dev:server\" \"npm run dev:client\"",
     "dev:server": "tsx watch server/index.ts",
-    "dev:provider": "tsx watch provider-template/server.ts",
     "dev:client": "vite",
     "start:server": "tsx server/index.ts",
     "build": "tsc --noEmit && vite build",

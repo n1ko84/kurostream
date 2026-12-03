@@ -216,7 +216,7 @@ export default function SplashLanding({
             Inked like a Shonen Jump tankōbon—bold panels, halftone screentones, and Sakuga impact frames.
           </p>
           <p className="splash-copy">
-            KuroStream pairs live AniList GraphQL catalog indexing with hand-inked manga comic panels, instant EN/JP View Transitions, spring-physics Sakuga controls, a ⌘S command palette, and an integrated HTML5/HLS player for official trailers and self-hosted media libraries.
+            KuroStream pairs live AniList GraphQL catalog indexing with hand-inked manga comic panels, instant EN/JP View Transitions, spring-physics Sakuga controls, a ⌘S command palette, and an integrated adaptive HTML5/HLS anime player.
           </p>
           <SakugaButton variant="secondary" compact onClick={onEnterPortal}>
             Open Dashboard <ArrowRight size={14} />
@@ -292,8 +292,8 @@ export default function SplashLanding({
                 <ShieldCheck size={20} />
               </div>
               <div>
-                <h3>Self-Hosted &amp; Local Media Ready</h3>
-                <p>Watch official trailers, play open-license demos, or drop any local/homelab MP4 stream directly into the HUD player.</p>
+                <h3>Adaptive HLS &amp; Multi-Server Playback</h3>
+                <p>Stream SUB &amp; DUB episodes with adaptive quality, WebVTT subtitles, automatic server failover, and official trailers.</p>
               </div>
             </div>
             <div className="feature-item">

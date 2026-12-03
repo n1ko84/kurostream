@@ -178,7 +178,10 @@ export function mapRawMedia(raw: RawMedia, idx: number, section: 'latest' | 'new
   const titleEn = raw.title?.english || raw.title?.romaji || `Anime #${raw.id}`;
   const titleJp = raw.title?.romaji || titleEn;
   const accent = raw.coverImage?.color || '#7ccf00';
-  const fmt = raw.format === 'ONA' || raw.format === 'MOVIE' || raw.format === 'OVA' ? raw.format : 'TV';
+  const fmt =
+    raw.format === 'ONA' || raw.format === 'MOVIE' || raw.format === 'OVA' || raw.format === 'SPECIAL'
+      ? raw.format
+      : 'TV';
   const status =
     raw.status === 'FINISHED' || raw.status === 'NOT_YET_RELEASED' ? raw.status : 'RELEASING';
   const epTotal = raw.episodes ?? null;
@@ -304,7 +307,11 @@ export async function searchAnilistCatalog(params: {
   q?: string;
   format?: string;
   genre?: string;
+  genres?: string[];
+  minScore?: number;
   status?: string;
+  year?: number;
+  season?: string;
   sort?: string;
   page?: number;
   perPage?: number;
@@ -315,8 +322,11 @@ export async function searchAnilistCatalog(params: {
       $perPage: Int,
       $search: String,
       $format: MediaFormat,
-      $genre: String,
+      $genreIn: [String],
       $status: MediaStatus,
+      $averageScoreGreater: Int,
+      $seasonYear: Int,
+      $season: MediaSeason,
       $sort: [MediaSort]
     ) {
       Page(page: $page, perPage: $perPage) {
@@ -326,8 +336,11 @@ export async function searchAnilistCatalog(params: {
           isAdult: false,
           search: $search,
           format: $format,
-          genre: $genre,
+          genre_in: $genreIn,
           status: $status,
+          averageScore_greater: $averageScoreGreater,
+          seasonYear: $seasonYear,
+          season: $season,
           sort: $sort
         ) {
           ${MEDIA_CARD_FIELDS}
@@ -341,6 +354,7 @@ export async function searchAnilistCatalog(params: {
     POPULAR: ['POPULARITY_DESC'],
     SCORE: ['SCORE_DESC'],
     NEWEST: ['START_DATE_DESC'],
+    TITLE: ['TITLE_ENGLISH'],
   };
 
   const variables: Record<string, unknown> = {
@@ -350,8 +364,30 @@ export async function searchAnilistCatalog(params: {
   };
   if (params.q && params.q.trim()) variables.search = params.q.trim();
   if (params.format && params.format !== 'ALL') variables.format = params.format;
-  if (params.genre && params.genre !== 'ALL') variables.genre = params.genre;
+
+  const combinedGenres = Array.from(
+    new Set(
+      [
+        ...(params.genre && params.genre !== 'ALL' ? [params.genre] : []),
+        ...(Array.isArray(params.genres) ? params.genres : []),
+      ]
+        .map((g) => g.trim())
+        .filter((g) => g && g !== 'ALL'),
+    ),
+  );
+  if (combinedGenres.length > 0) variables.genreIn = combinedGenres;
+
   if (params.status && params.status !== 'ALL') variables.status = params.status;
+  if (typeof params.minScore === 'number' && Number.isFinite(params.minScore) && params.minScore > 0) {
+    // AniList averageScore is 0-100; e.g. 8.0+ maps to averageScore_greater: 79 (>= 80)
+    variables.averageScoreGreater = Math.max(1, Math.min(99, Math.round(params.minScore * 10) - 1));
+  }
+  if (typeof params.year === 'number' && Number.isFinite(params.year) && params.year >= 1960 && params.year <= 2030) {
+    variables.seasonYear = Math.trunc(params.year);
+  }
+  if (params.season && ['WINTER', 'SPRING', 'SUMMER', 'FALL'].includes(params.season.toUpperCase())) {
+    variables.season = params.season.toUpperCase();
+  }
 
   const data = await queryAnilist<{
     Page: {

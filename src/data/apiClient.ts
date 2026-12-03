@@ -14,33 +14,29 @@ import type {
   ScheduleSlot,
   SearchPageResult,
 } from '../../server/providers/anilist';
-import type { MediaProviderRecord, WatchlistRecord } from '../../server/db';
+import type { WatchlistRecord } from '../../server/db';
 import type {
-  ProviderEpisode,
-  ProviderManifest,
-  ProviderStreamSource,
-  ProviderStreamsResponse,
-  ProviderSubtitle,
-} from '../../server/providers/providerProtocol';
+  StreamEpisode,
+  StreamSource,
+  StreamsResponse,
+  StreamSubtitle,
+} from '../../server/providers/anivexa';
 
 export type {
   AnimeDetailResponse,
   HomeCollections,
-  MediaProviderRecord,
-  ProviderEpisode,
-  ProviderManifest,
-  ProviderStreamSource,
-  ProviderStreamsResponse,
-  ProviderSubtitle,
   ScheduleSlot,
   SearchPageResult,
+  StreamEpisode,
+  StreamSource,
+  StreamsResponse,
+  StreamSubtitle,
   WatchlistRecord,
 };
 
 export interface HealthTelemetry {
   status: string;
   uptimeSec: number;
-  providers: string[];
   sqlite: {
     totalEntries: number;
     activeEntries: number;
@@ -62,7 +58,16 @@ async function fetchJson<T>(url: string, init?: RequestInit, timeoutMs = 8000): 
       },
       signal: controller.signal,
     });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    if (!resp.ok) {
+      let detail = '';
+      try {
+        const errBody = (await resp.json()) as { error?: string };
+        if (errBody?.error) detail = errBody.error;
+      } catch {
+        // ignore non-json error body
+      }
+      throw new Error(detail || `HTTP ${resp.status}`);
+    }
     return (await resp.json()) as T;
   } finally {
     window.clearTimeout(timer);
@@ -97,20 +102,32 @@ export async function apiGetHome(): Promise<{ data: HomeCollections; source: str
   }
 }
 
-export async function apiSearchAnime(params: {
+export interface SearchFilters {
   q?: string;
   format?: string;
   genre?: string;
+  genres?: string[];
+  minScore?: number;
   status?: string;
+  year?: number;
+  season?: string;
   sort?: string;
   page?: number;
   perPage?: number;
-}): Promise<SearchPageResult & { source: string; cached?: boolean }> {
+}
+
+export async function apiSearchAnime(
+  params: SearchFilters,
+): Promise<SearchPageResult & { source: string; cached?: boolean }> {
   const qs = new URLSearchParams();
-  if (params.q) qs.set('q', params.q);
+  if (params.q && params.q.trim()) qs.set('q', params.q.trim());
   if (params.format && params.format !== 'ALL') qs.set('format', params.format);
   if (params.genre && params.genre !== 'ALL') qs.set('genre', params.genre);
+  if (params.genres && params.genres.length > 0) qs.set('genres', params.genres.join(','));
+  if (params.minScore && params.minScore > 0) qs.set('minScore', String(params.minScore));
   if (params.status && params.status !== 'ALL') qs.set('status', params.status);
+  if (params.year && params.year > 0) qs.set('year', String(params.year));
+  if (params.season && params.season !== 'ALL') qs.set('season', params.season);
   if (params.sort) qs.set('sort', params.sort);
   if (params.page) qs.set('page', String(params.page));
   if (params.perPage) qs.set('perPage', String(params.perPage));
@@ -124,6 +141,11 @@ export async function apiSearchAnime(params: {
       query: params.q,
       format: params.format,
       genre: params.genre,
+      genres: params.genres,
+      minScore: params.minScore,
+      status: params.status,
+      year: params.year,
+      sort: params.sort,
     });
     return {
       items,
@@ -275,110 +297,41 @@ export async function apiSendChat(user: string, text: string): Promise<ChatMessa
   }
 }
 
-export async function apiListProviders(): Promise<MediaProviderRecord[]> {
+export async function apiGetWatchEpisodes(
+  anilistId: number,
+): Promise<{ episodes: StreamEpisode[]; error?: string }> {
   try {
-    const res = await fetchJson<{ items: MediaProviderRecord[] }>('/api/v1/providers', undefined, 3500);
-    return res.items;
-  } catch {
-    return [];
-  }
-}
-
-export async function apiTestProvider(
-  baseUrl: string,
-  apiKey?: string,
-): Promise<{ ok: boolean; baseUrl?: string; manifest?: ProviderManifest; error?: string }> {
-  try {
-    const resp = await fetch('/api/v1/providers/test', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ baseUrl, apiKey }),
-    });
-    return (await resp.json()) as { ok: boolean; baseUrl?: string; manifest?: ProviderManifest; error?: string };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
-  }
-}
-
-export async function apiPingProvider(
-  id: string,
-): Promise<{ ok: boolean; baseUrl?: string; manifest?: ProviderManifest; error?: string }> {
-  try {
-    const resp = await fetch(`/api/v1/providers/${encodeURIComponent(id)}/ping`, {
-      method: 'POST',
-    });
-    return (await resp.json()) as { ok: boolean; baseUrl?: string; manifest?: ProviderManifest; error?: string };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
-  }
-}
-
-export async function apiInstallProvider(
-  baseUrl: string,
-  apiKey?: string,
-  name?: string,
-): Promise<{ item?: MediaProviderRecord; error?: string }> {
-  try {
-    const resp = await fetch('/api/v1/providers', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ baseUrl, apiKey, name }),
-    });
-    return (await resp.json()) as { item?: MediaProviderRecord; error?: string };
-  } catch (err) {
-    return { error: err instanceof Error ? err.message : 'Network error' };
-  }
-}
-
-export async function apiToggleProvider(id: string, enabled: boolean): Promise<MediaProviderRecord | null> {
-  try {
-    const res = await fetchJson<{ item: MediaProviderRecord }>(`/api/v1/providers/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ enabled }),
-    });
-    return res.item;
-  } catch {
-    return null;
-  }
-}
-
-export async function apiDeleteProvider(id: string): Promise<boolean> {
-  try {
-    const res = await fetchJson<{ deleted: boolean }>(`/api/v1/providers/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    });
-    return Boolean(res.deleted);
-  } catch {
-    return false;
-  }
-}
-
-export async function apiGetProviderEpisodes(providerId: string, anilistId: number): Promise<ProviderEpisode[]> {
-  try {
-    const res = await fetchJson<{ episodes: ProviderEpisode[] }>(
-      `/api/v1/providers/${encodeURIComponent(providerId)}/episodes/${anilistId}`,
+    const res = await fetchJson<{ episodes: StreamEpisode[] }>(
+      `/api/v1/watch/${anilistId}/episodes`,
+      undefined,
+      25000,
     );
-    return res.episodes;
-  } catch {
-    return [];
+    return { episodes: res.episodes };
+  } catch (err) {
+    return {
+      episodes: [],
+      error: err instanceof Error ? err.message : 'Could not load episodes',
+    };
   }
 }
 
-export async function apiGetProviderStreams(
-  providerId: string,
+export async function apiGetWatchStreams(
+  anilistId: number,
   episodeId: string,
   audio?: 'SUB' | 'DUB',
-): Promise<ProviderStreamsResponse & { providerName?: string; error?: string }> {
+): Promise<StreamsResponse & { error?: string }> {
   try {
     const qs = audio ? `?audio=${encodeURIComponent(audio)}` : '';
-    return await fetchJson<ProviderStreamsResponse & { providerName?: string }>(
-      `/api/v1/providers/${encodeURIComponent(providerId)}/streams/${encodeURIComponent(episodeId)}${qs}`,
+    return await fetchJson<StreamsResponse>(
+      `/api/v1/watch/${anilistId}/streams/${encodeURIComponent(episodeId)}${qs}`,
+      undefined,
+      25000,
     );
   } catch (err) {
     return {
       sources: [],
       subtitles: [],
-      error: err instanceof Error ? err.message : 'Could not fetch streams',
+      error: err instanceof Error ? err.message : 'Could not load video stream',
     };
   }
 }
